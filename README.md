@@ -1,113 +1,158 @@
-# AutonomoPro
+<div align="center">
 
-Sistema para gestao de autonomos, processamento de RPAs e acompanhamento de retencoes tributarias em ambiente multi-tenant.
+# 💼 AutonomoPro
 
-## Objetivo
+**Esteira de pagamentos a autônomos (RPA) multi-tenant: cadastro de prestadores, cálculo de INSS e IRRF com faixas configuráveis, fluxo de aprovação e recibo em PDF.**
 
-O AutonomoPro centraliza o cadastro de prestadores, a esteira de pagamentos, o acompanhamento de pendencias financeiras e a parametrizacao tributaria. A aplicacao foi desenhada para cenarios com multiplas unidades gestoras, como universidades, fundacoes e areas corporativas.
+![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
+![NestJS](https://img.shields.io/badge/NestJS-11-E0234E?logo=nestjs&logoColor=white)
+![Prisma](https://img.shields.io/badge/Prisma-7-2D3748?logo=prisma&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15-4169E1?logo=postgresql&logoColor=white)
+![Keycloak](https://img.shields.io/badge/Keycloak-23-4D4D4D?logo=keycloak&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Puppeteer](https://img.shields.io/badge/Puppeteer-PDF-40B5A4?logo=puppeteer&logoColor=white)
+![Jest](https://img.shields.io/badge/Jest-30-C21325?logo=jest&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker%20Compose-2496ED?logo=docker&logoColor=white)
+![Status](https://img.shields.io/badge/status-em%20desenvolvimento-yellow)
 
-## Estrutura
+</div>
 
-- `frontend/`: aplicacao web em Next.js 16 + React 19
-- `backend/`: API em NestJS com Prisma
-- `backend/prisma/`: schema, migrations e seeds do banco
+---
 
-## Como o sistema funciona
+## 📋 Visão geral
 
-### 1. Dashboard
+Pagar autônomos em universidades, fundações e áreas corporativas envolve calcular retenções (INSS e IRRF), passar por aprovação e emitir o recibo (RPA), muitas vezes em planilhas separadas por unidade. O **AutonomoPro** centraliza isso em um sistema **multi-tenant** (uma "unidade gestora" por tenant), com regras fiscais parametrizáveis para acompanhar mudanças de legislação sem alterar código.
 
-O dashboard apresenta a visao executiva do tenant atual:
+## ✨ Funcionalidades
 
-- total de autonomos ativos
-- valor bruto repassado
-- impostos retidos
-- alertas operacionais
-- preview do historico da planilha mestra
+| Área | Backend (NestJS) | Frontend (Next.js) |
+|---|---|---|
+| 🏢 **Tenants** | CRUD de unidades gestoras e resumo consolidado (`/tenants/:id/summary`) | Página de tenants com indicadores |
+| 👤 **Autônomos** | Cadastro, listagem paginada com filtros e ativação/inativação; log de auditoria | `/autonomos`: cadastrar, editar, inativar, buscar |
+| 💸 **Pagamentos (RPA)** | Máquina de estados `DRAFT → PENDING_APPROVAL → PAID / REJECTED` com validação de transição e motivo obrigatório na rejeição | `/pagamentos` com filtros por etapa e detalhe com aprovar/rejeitar |
+| 🧮 **Motor tributário** | INSS com alíquota e teto configuráveis; base de IRRF descontando INSS e dependentes; **faixas progressivas de IRRF em JSON** | `/configuracoes`: edição da tabela de faixas |
+| 🧾 **Recibo em PDF** | `GET /payments/:id/receipt` renderiza HTML → PDF com **Puppeteer** | Download do espelho do recibo |
+| 📊 **Dashboard** | Indicadores por tenant | Autônomos ativos, bruto repassado, impostos retidos, alertas |
+| 🔐 **Auth e acesso** | JWT validado via **JWKS do Keycloak**, `TenantGuard` por unidade, papéis `CORP_ADMIN`, `UNIT_OPERATOR`, `AUDITOR` | Tela de login |
 
-Tambem concentra atalhos para:
+## 🏗️ Arquitetura
 
-- criar ficha de autonomo
-- importar lote
-- exportar relatorio
-- editar configuracoes tributarias
+```mermaid
+flowchart LR
+    U([Operador / Auditor]) --> FE["frontend<br/>Next.js 16 · React 19"]
+    FE -- "login OIDC" --> KC["Keycloak 23<br/>realm autonomo-pro"]
+    FE -- "REST + Bearer JWT" --> API
 
-### 2. Gestao de autonomos
+    subgraph API["backend · NestJS 11"]
+        G["JwtStrategy (JWKS)<br/>+ TenantGuard"]
+        M["Módulos<br/>tenants · professionals · payment<br/>tax · dashboard · users · pdf"]
+        G --> M
+    end
 
-Na rota `/autonomos` o operador:
+    G -. "chaves públicas" .-> KC
+    M -- "Prisma 7 + adapter-pg" --> DB[("PostgreSQL 15<br/>Tenant · Professional · Payment<br/>TaxConfig · AuditLogs")]
+    M -- "Puppeteer" --> PDF[["Recibo PDF"]]
+```
 
-- cadastra novos prestadores
-- edita dados cadastrais
-- inativa registros
-- pesquisa por nome, documento ou status
+### Ciclo de vida de um pagamento
 
-### 3. Esteira de pagamentos
+```mermaid
+stateDiagram-v2
+    [*] --> DRAFT: createPayment (código único)
+    DRAFT --> PENDING_APPROVAL: submit
+    PENDING_APPROVAL --> PAID: approve
+    PENDING_APPROVAL --> REJECTED: reject (motivo obrigatório)
+    PAID --> [*]: recibo em PDF
+    REJECTED --> [*]
+```
 
-Na rota `/pagamentos` ficam os lancamentos de RPA com filtros por etapa:
+### Cálculo das retenções
 
-- todos
-- em elaboracao
-- em aprovacao
-- pagos/liberados
+```mermaid
+flowchart LR
+    B["Valor bruto"] --> I["INSS = bruto × alíquota<br/>(limitado ao teto)"]
+    B --> BASE
+    I --> BASE["Base IRRF = bruto − INSS<br/>− dependentes × dedução"]
+    BASE --> IR["IRRF = Σ faixas progressivas<br/>(TaxConfig.irrfBrackets)"]
+    B --> L["Líquido = bruto − INSS − IRRF"]
+    I --> L
+    IR --> L
+```
 
-Cada lancamento leva para o detalhe em `/pagamentos/[id]`, onde e possivel:
+## 🧰 Stack técnica
 
-- revisar dados pessoais e fiscais
-- rejeitar com motivo obrigatorio
-- aprovar e liquidar
-- copiar o Universal ID
-- baixar o espelho do recibo
+| Camada | Tecnologia |
+|---|---|
+| Backend | NestJS 11, TypeScript, class-validator, Passport JWT + `jwks-rsa`, bcryptjs |
+| Dados | Prisma 7 (`@prisma/adapter-pg`), PostgreSQL 15, 3 migrations, seed |
+| Identidade | Keycloak 23 (script `scripts/setup-keycloak.sh` cria realm, client e usuário de teste) |
+| PDF | Puppeteer |
+| Frontend | Next.js 16 (App Router), React 19 |
+| Testes | Jest 30 + Supertest: specs de services/controllers (pagamentos e transições, impostos, tenants, profissionais, dashboard, PDF) + e2e |
+| Infra | Docker Compose (Postgres e Keycloak) |
 
-IDs inexistentes retornam 404 customizado.
+## 📁 Estrutura
 
-### 4. Multi-tenant
+```
+autonomo-pro/
+├── backend/
+│   ├── src/
+│   │   ├── auth/            # JWT/JWKS, TenantGuard, login/register
+│   │   ├── tenants/  professionals/  payment/  tax/
+│   │   ├── dashboard/  users/  pdf/  prisma/  common/
+│   │   └── main.ts
+│   ├── prisma/              # schema (9 modelos), migrations, seed
+│   └── test/                # e2e
+├── frontend/src/
+│   ├── app/                 # dashboard · autonomos · pagamentos · tenants · configuracoes · login
+│   ├── components/
+│   └── lib/                 # api, hooks, estado e mock-data
+├── scripts/setup-keycloak.sh
+└── docker-compose.yml
+```
 
-Na rota `/tenants` a aplicacao exibe as unidades gestoras e seus indicadores consolidados. A pagina permite:
+## 🚀 Como executar
 
-- abrir consolidado global
-- fundar/cadastrar nova instituicao
-- acessar o workspace de um tenant
-- abrir menu de acoes por tenant
+```bash
+git clone https://github.com/felipebandeira23/autonomo-pro.git
+cd autonomo-pro
+docker compose up -d                 # Postgres em 5433 · Keycloak em 8180
+./scripts/setup-keycloak.sh          # cria realm/client (requer jq)
+```
 
-As contagens de pendencias sao reativas no frontend e refletem alteracoes feitas no fluxo de pagamentos.
+**Backend:**
 
-### 5. Engenharia tributaria
+```bash
+cd backend
+cp .env.example .env
+npm install
+npx prisma migrate dev
+npm run start:dev                    # porta padrão 3001
+npm test                             # testes unitários
+npm run test:e2e
+```
 
-Na rota `/configuracoes` o time pode ajustar parametros fiscais, incluindo:
-
-- configuracao de INSS
-- deducoes de IRRF
-- edicao inline da tabela de faixas
-
-## Fluxo operacional resumido
-
-1. Cadastrar ou atualizar o autonomo.
-2. Importar ou criar o lancamento de pagamento.
-3. Revisar o RPA no detalhe.
-4. Rejeitar com justificativa ou aprovar e liquidar.
-5. Acompanhar alertas, status e consolidado por tenant.
-6. Ajustar tabelas tributarias quando necessario.
-
-## Execucao local
-
-### Frontend
+**Frontend:**
 
 ```bash
 cd frontend
+cp .env.local.example .env.local
 npm install
 npm run dev
 ```
 
-### Backend
+### Variáveis de ambiente
 
-```bash
-cd backend
-npm install
-npx prisma migrate dev
-npm run start:dev
-```
+| Arquivo | Variáveis |
+|---|---|
+| `backend/.env` | `DATABASE_URL` (`postgresql://<USER>:<SENHA>@localhost:5433/<DB>`), `PORT`, `CORS_ORIGIN`, `JWT_SECRET`, `BCRYPT_SALT_ROUNDS`, `KEYCLOAK_URL`, `KEYCLOAK_REALM`, `KEYCLOAK_CLIENT_ID` |
+| `frontend/.env.local` | `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_KEYCLOAK_URL`, `NEXT_PUBLIC_KEYCLOAK_REALM`, `NEXT_PUBLIC_KEYCLOAK_CLIENT_ID` |
 
-## Observacoes
+## 📌 Status
 
-- O frontend usa dados mockados compartilhados para simular o comportamento do sistema.
-- Parte do estado operacional recente fica sincronizada no navegador para refletir mudancas entre telas.
-- O backend possui estrutura pronta para evolucao da integracao real com banco e servicos fiscais.
+🟡 **Em desenvolvimento.** O backend implementa o domínio com testes; o **frontend ainda usa dados mockados** (`lib/mock-data.ts`) para simular o fluxo entre telas, e a integração completa com a API está em andamento. Ainda não há CI.
+
+---
+
+<div align="center"><sub>Desenvolvido por <a href="https://github.com/felipebandeira23">Felipe Bandeira</a></sub></div>
